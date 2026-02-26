@@ -22,11 +22,6 @@ from django.conf.urls.static import static
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/', include('authentication.urls')),
-    path("api/", include("restaurant_core.urls")),
     path("api/inventory/", include("inventory.urls")),
-    path("api/transaction/", include("transaction.urls")),
-    path("api/ledger/", include("ledger.urls")),
-
-
 
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

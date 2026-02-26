@@ -10,11 +10,15 @@ class CustomUser(AbstractUser):
     ROLE_CHOICES = (
         ('superuser', 'Superuser'),
         ('admin', 'Admin/Manager'),
-        ('staff', 'Restaurant Staff'),
-        ('chef', 'Kitchen Chef'),
-        ('barman', 'Bar Specialist'),
-        ('waiter', 'Restaurant Waiter'),
+        ('staff', 'Staff'),
+    )
 
+    location = models.ForeignKey(
+        'inventory.Location',
+        on_delete=models.SET_NULL, 
+        null=True, 
+        blank=True,
+        related_name='users'
     )
     
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

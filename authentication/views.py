@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
 from core.permissions import IsAdminOrSuperuser, IsSuperuser
-from restaurant_core.models import Order, Table
+from inventory.models import Location
 from .models import CustomUser, OTP, RecoveryContact
 from .serializers import *
 from .utils.otp import generate_otp
@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.db.models import Sum
 from django.utils import timezone
+from django.db import transaction
 
 # ===== ROLE-BASED PERMISSION CLASSES =====
 
@@ -78,6 +79,81 @@ class CreateFirstSuperuserView(APIView):
         )
 
 
+class CreateStaffView(APIView):
+    permission_classes = [IsAdminOrSuperuser]
+
+    def post(self, request):
+        serializer = CreateStaffSerializer(data=request.data)
+        if not serializer.is_valid():
+            return error_response(serializer.errors, 400)
+
+        # 1. ✅ Limit Check: Admin/Manager can create only 4 users
+        staff_count = CustomUser.objects.filter(created_by=request.user).count()
+        if staff_count >= 4:
+            return error_response("Limit reached: You can only create a maximum of 4 staff members.", 400)
+
+        # 2. ✅ Location Validation
+        location_id = request.data.get('location')
+        if not location_id:
+            return error_response("Location is required.", 400)
+        
+        try:
+            selected_location = Location.objects.get(id=location_id)
+        except (Location.DoesNotExist, ValueError):
+            return error_response("Invalid Location ID.", 400)
+
+        # 3. Role Validation
+        requested_role = request.data.get('role', 'staff')
+        allowed_roles = ['staff']
+        if requested_role not in allowed_roles:
+            return error_response(f"You can only create: {allowed_roles}", 400)
+
+        # 4. Username Generation
+        email = serializer.validated_data['email']
+        username = email.split('@')[0]
+        original_username = username
+        counter = 1
+        while CustomUser.objects.filter(username=username).exists():
+            username = f"{original_username}{counter}"
+            counter += 1
+
+        # 5. ✅ Create User with Location inside a Transaction
+        try:
+            with transaction.atomic():
+                user = CustomUser.objects.create_user(
+                    username=username,
+                    email=email,
+                    password=serializer.validated_data['password'],
+                    name=serializer.validated_data.get('name', ''),
+                    role=requested_role,
+                    location=selected_location, # 👈 Location saved here
+                    created_by=request.user,
+                    is_verified=True,
+                    is_password_set=True,
+                )
+
+                if user.email:
+                    RecoveryContact.objects.create(
+                        user=user,
+                        contact_type="email",
+                        contact_value=user.email,
+                        is_verified=True
+                    )
+
+            return success_response(
+                f"Staff created successfully at {selected_location.name}",
+                data={
+                    "user_id": str(user.id),
+                    "username": user.username,
+                    "location": selected_location.name,
+                    "role": user.role,
+                },
+                status_code=201
+            )
+        except Exception as e:
+            return error_response(f"Database error: {str(e)}", 500)
+
+
 class CreateAdminView(APIView):
     permission_classes = [IsSuperuser]
 
@@ -128,7 +204,8 @@ class CreateAdminView(APIView):
         )
 
 
-class CreateStaffView(APIView):
+
+class CreateStaffView1(APIView):
     permission_classes = [IsAdminOrSuperuser]
 
     def post(self, request):
@@ -144,7 +221,7 @@ class CreateStaffView(APIView):
         print(f"DEBUG: Requested Role: {requested_role}")
 
         # 2. ✅ Validation: Admin superuser ya admin create na kar paye
-        allowed_roles = ['staff', 'chef', 'barman','waiter']
+        allowed_roles = ['staff']
         if requested_role not in allowed_roles:
             print(f"DEBUG: Role {requested_role} rejected. Not in {allowed_roles}")
             return error_response(f"You can only create: {allowed_roles}", 400)
@@ -190,66 +267,72 @@ class CreateStaffView(APIView):
         )
 
 
+
 class ListStaffView(APIView):
     """Admin/Superuser views members created by them"""
     permission_classes = [IsAdminOrSuperuser]
 
     def get(self, request):
-        """List all users created by this admin, regardless of role"""
         if request.user.role == 'superuser':
-            # Superuser ko sabhi dikhen (except other superusers)
             staff = CustomUser.objects.exclude(role='superuser')
         else:
-            # Admin ko wahi dikhen jo usne create kiye hain
-            # Yahan role='staff' filter hataya gaya hai taaki Chef/Barman bhi dikhen
             staff = CustomUser.objects.filter(created_by=request.user)
 
-        data = [
-            {
+        data = []
+        for user in staff:
+            # ✅ Fix: Convert Location object to a serializable dictionary
+            location_data = None
+            if user.location:
+                location_data = {
+                    "id": user.location.id,
+                    "name": user.location.name
+                }
+
+            data.append({
                 "user_id": str(user.id),
                 "username": user.username,
                 "email": user.email,
                 "name": user.name,
                 "dob": user.dob,
                 "gender": user.gender,
+                "location": location_data, # 👈 Now it's a dict, not an object
                 "is_active": user.is_active,
                 "created_at": user.date_joined,
-                "role": user.role,  # Frontend filter ke liye ye zaroori hai
-            }
-            for user in staff
-        ]
+                "role": user.role,
+            })
 
-        return success_response(
-            "Staff list retrieved",
-            data=data
-        )
-
+        return success_response("Staff list retrieved", data=data)
+    
 
 class ListAdminsView(APIView):
     """Superuser views all admins"""
     permission_classes = [IsSuperuser]
 
     def get(self, request):
-        """List all admins"""
         admins = CustomUser.objects.filter(role='admin')
 
-        data = [
-            {
+        data = []
+        for user in admins:
+            location_data = None
+            if user.location:
+                location_data = {
+                    "id": user.location.id,
+                    "name": user.location.name
+                }
+
+            data.append({
                 "user_id": str(user.id),
                 "username": user.username,
                 "email": user.email,
                 "name": user.name,
                 "is_active": user.is_active,
+                "location": location_data, # 👈 Fix here too
                 "staff_count": user.created_users.filter(role='staff').count(),
                 "created_at": user.date_joined
-            }
-            for user in admins
-        ]
+            })
 
-        return success_response(
-            "Admins list retrieved",
-            data=data
-        )
+        return success_response("Admins list retrieved", data=data)
+
 
 
 class DeactivateStaffView(APIView):
@@ -349,19 +432,29 @@ class UpdateFCMTokenView(APIView):
         request.user.save()
         return Response({"status": "success", "message": "FCM Token Updated"})
 
-
-
 class UserDashboardView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         try:
             user = request.user
-            today = timezone.now().date()
             
             # 1. Role Detection
             role = 'superuser' if user.is_superuser else getattr(user, 'role', 'staff')
             if not role: role = 'staff'
+
+            # 2. ✅ Location Detection with Default Fallback
+            # If user.location is null, we return a default "Unassigned" or "Main" location
+            if hasattr(user, 'location') and user.location:
+                location_data = {
+                    "id": user.location.id,
+                    "name": user.location.name
+                }
+            else:
+                location_data = {
+                    "id": 0,
+                    "name": "Default Location" # You can change this to "General" or "Office"
+                }
 
             data = {
                 "user": {
@@ -369,67 +462,10 @@ class UserDashboardView(APIView):
                     "user_id": user.id,
                     "role": role,
                     "name": getattr(user, 'name', user.username) or user.username,
-                    "fcm_status": bool(getattr(user, 'fcm_token', None))
+                    "fcm_status": bool(getattr(user, 'fcm_token', None)),
+                    "location": location_data
                 }
             }
-
-            # --- OWNER / SUPERUSER ---
-            if role == 'superuser':
-                # ✅ Filter changed to 'completed' or 'is_paid=True' as per your model
-                revenue_query = Order.objects.filter(is_paid=True, created_at__date=today).aggregate(res=Sum('total_amount'))
-                revenue = revenue_query['res'] or 0.0
-                
-                data["stats"] = {
-                    "total_admins": CustomUser.objects.filter(role='admin').count(),
-                    "total_staff": CustomUser.objects.exclude(role__in=['superuser', 'admin']).count(),
-                    "daily_revenue": float(revenue),
-                    "active_tables": Table.objects.filter(is_occupied=True).count()
-                }
-
-            # --- ADMIN / MANAGER ---
-            elif role == 'admin':
-                staff_qs = CustomUser.objects.filter(role__in=['waiter', 'chef', 'barman'])
-                data["stats"] = {
-                    "total_staff": staff_qs.count(),
-                    "active_tables": Table.objects.filter(is_occupied=True).count(),
-                    "total_orders_today": Order.objects.filter(created_at__date=today).count()
-                }
-
-            # --- CHEF (Kitchen) ---
-            elif role == 'chef':
-                # 🌟 FIX: Station based filtering (Model path: Order -> OrderItem -> MenuItem -> Category -> Station)
-                k_orders = Order.objects.filter(
-                    items__menu_item__category__station='kitchen',
-                    created_at__date=today
-                ).distinct()
-                
-                data["kitchen_stats"] = {
-                    "pending_orders": k_orders.filter(status='preparing').count(), # Model choice is 'preparing'
-                    "ready_to_serve": k_orders.filter(status='ready').count(),
-                    "completed_today": k_orders.filter(status='served').count()
-                }
-
-            # --- BARMAN (Bar) ---
-            elif role == 'barman':
-                # 🌟 FIX: Station based filtering for Bar
-                b_orders = Order.objects.filter(
-                    items__menu_item__category__station='bar',
-                    created_at__date=today
-                ).distinct()
-                
-                data["bar_stats"] = {
-                    "pending_drinks": b_orders.filter(status='preparing').count(),
-                    "ready_now": b_orders.filter(status='ready').count(),
-                    "completed_today": b_orders.filter(status='served').count()
-                }
-
-            # --- WAITERS / STAFF ---
-            else:
-                assigned_tables = Table.objects.filter(assigned_waiter=user, is_occupied=True)
-                data["my_tasks"] = {
-                    "assigned_tables_count": assigned_tables.count(),
-                    "active_orders": Order.objects.filter(waiter=user, is_paid=False).count()
-                }
 
             return Response({
                 "success": True,
@@ -439,7 +475,6 @@ class UserDashboardView(APIView):
         except Exception as e:
             print(f"--- DASHBOARD ERROR: {str(e)} ---")
             return Response({"success": False, "message": str(e)}, status=500)
-
 
 class CheckUsernameAvailability(APIView):
     permission_classes = [AllowAny]

@@ -42,11 +42,7 @@ INSTALLED_APPS = [
     # Local
     'core',
     'authentication',
-    'restaurant_core.apps.RestaurantCoreConfig',
     'inventory',
-    'transaction',
-    'ledger',
-    'reports',
 ]
 
 MIDDLEWARE = [
